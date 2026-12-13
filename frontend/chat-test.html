@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>Real-Time Chat — Lambda + WebSocket</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23a855f7'/%3E%3Cstop offset='.5' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='30' fill='url(%23g)'/%3E%3Cpath d='M32 14 L36.5 27.5 L50 32 L36.5 36.5 L32 50 L27.5 36.5 L14 32 L27.5 27.5 Z' fill='white'/%3E%3C/svg%3E">
+<style>
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: radial-gradient(1200px 800px at 20% -10%, #2b2150 0%, transparent 60%),
+                radial-gradient(1000px 700px at 110% 110%, #123a5c 0%, transparent 55%),
+                #0b0b12;
+    display: flex; justify-content: center;
+  }
+  .app {
+    width: 100%; max-width: 520px; height: 100dvh;
+    display: flex; flex-direction: column;
+    background: rgba(18,18,28,.72);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    border-left: 1px solid rgba(255,255,255,.07);
+    border-right: 1px solid rgba(255,255,255,.07);
+    color: #f2f2f7;
+    position: relative; overflow: hidden;
+  }
+  /* DevOps infinity watermark */
+  .bg-infinity {
+    position: absolute; inset: 0; z-index: 0;
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+  }
+  .bg-infinity svg { width: 135%; max-width: none; animation: breathe 7s ease-in-out infinite; }
+  @keyframes breathe { 0%,100% { opacity: .6; transform: scale(1); } 50% { opacity: .85; transform: scale(1.03); } }
+  .header, .join, .chat, .privatebar, .inputbar, .footer { position: relative; z-index: 1; }
+  .grad { background: linear-gradient(135deg, #a855f7 0%, #6366f1 45%, #38bdf8 100%); }
+  .grad-text {
+    background: linear-gradient(90deg, #c084fc, #818cf8, #38bdf8);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  /* Header */
+  .header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 18px; flex-shrink: 0;
+    border-bottom: 1px solid rgba(255,255,255,.07);
+  }
+  .orb {
+    width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px; color: #fff;
+    box-shadow: 0 4px 18px rgba(99,102,241,.55);
+  }
+  .header .titles { flex: 1; min-width: 0; }
+  .header .title { font-size: 16.5px; font-weight: 650; letter-spacing: .1px; }
+  .header .subtitle { font-size: 12.5px; color: #9b9bb0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill {
+    font-size: 11px; font-weight: 600; color: #c4b5fd;
+    border: 1px solid rgba(167,139,250,.4); border-radius: 999px; padding: 4px 10px;
+    background: rgba(139,92,246,.12); flex-shrink: 0;
+  }
+  /* Join screen */
+  .join {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 32px 28px; text-align: center; gap: 16px;
+  }
+  .join .orb-big {
+    width: 96px; height: 96px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 46px; color: #fff;
+    box-shadow: 0 12px 44px rgba(99,102,241,.6);
+    animation: float 4s ease-in-out infinite;
+  }
+  @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+  .join h1 { margin: 0; font-size: 27px; font-weight: 700; letter-spacing: -.3px; }
+  .join p { margin: 0; color: #9b9bb0; font-size: 14.5px; line-height: 1.6; max-width: 340px; }
+  .join input {
+    width: 100%; max-width: 340px; padding: 15px 20px; font-size: 16px; text-align: center;
+    border: 1px solid rgba(255,255,255,.14); border-radius: 999px; outline: none;
+    background: rgba(255,255,255,.06); color: #f2f2f7;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .join input:focus { border-color: #818cf8; box-shadow: 0 0 0 4px rgba(99,102,241,.22); }
+  .join input::placeholder { color: #6d6d84; }
+  .join button {
+    width: 100%; max-width: 340px; padding: 15px; font-size: 16px; font-weight: 650;
+    border: 0; border-radius: 999px; color: #fff; cursor: pointer;
+    box-shadow: 0 8px 28px rgba(99,102,241,.5);
+    transition: transform .15s, box-shadow .15s;
+  }
+  .join button:hover { transform: translateY(-1px); box-shadow: 0 12px 34px rgba(99,102,241,.6); }
+  .join button:active { transform: scale(.98); }
+  .join .tech { font-size: 11.5px; color: #6d6d84; line-height: 1.7; }
+  /* Chat */
+  .chat {
+    flex: 1; overflow-y: auto; padding: 18px 16px;
+    display: none; flex-direction: column; gap: 10px;
+  }
+  .row { display: flex; gap: 9px; align-items: flex-end; max-width: 88%; }
+  .row.me { align-self: flex-end; flex-direction: row-reverse; }
+  .row.other { align-self: flex-start; }
+  .mini-avatar {
+    width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 700; color: #fff;
+  }
+  .bubble {
+    padding: 10px 15px; border-radius: 20px;
+    font-size: 15px; line-height: 1.45; word-wrap: break-word;
+  }
+  .row.other .bubble { background: rgba(255,255,255,.09); color: #f2f2f7; border-bottom-left-radius: 6px; }
+  .row.me .bubble { color: #fff; border-bottom-right-radius: 6px; box-shadow: 0 4px 16px rgba(99,102,241,.35); }
+  .bubble .sender { font-size: 12px; font-weight: 700; margin-bottom: 3px; }
+  .bubble .meta { display: block; text-align: right; font-size: 10.5px; opacity: .65; margin-top: 4px; }
+  .bubble .private-tag {
+    display: inline-block; font-size: 9.5px; font-weight: 800; letter-spacing: .6px;
+    background: rgba(255,255,255,.22); border-radius: 5px; padding: 2px 6px; margin-bottom: 5px;
+  }
+  .system {
+    align-self: center; color: #9b9bb0; font-size: 12.5px;
+    background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08);
+    padding: 6px 14px; border-radius: 999px; margin: 4px 0; text-align: center;
+  }
+  .notice {
+    align-self: center; color: #b9b9cf; font-size: 12.5px; text-align: center;
+    background: rgba(139,92,246,.1); border: 1px solid rgba(167,139,250,.25);
+    padding: 10px 16px; border-radius: 16px; max-width: 92%; line-height: 1.55; margin-bottom: 6px;
+  }
+  /* Private bar */
+  .privatebar { display: none; gap: 8px; padding: 0 14px 8px; flex-shrink: 0; }
+  .privatebar input {
+    border: 1px solid rgba(255,255,255,.12); outline: none; border-radius: 999px;
+    padding: 10px 16px; font-size: 13.5px; min-width: 0;
+    background: rgba(255,255,255,.06); color: #f2f2f7;
+  }
+  .privatebar input::placeholder { color: #6d6d84; }
+  .privatebar #toName { width: 122px; flex-shrink: 0; }
+  .privatebar #privateMsg { flex: 1; }
+  .privatebar button {
+    border: 1px solid rgba(167,139,250,.45); border-radius: 999px; padding: 0 18px; flex-shrink: 0;
+    background: rgba(139,92,246,.16); color: #c4b5fd; font-weight: 650; font-size: 13.5px; cursor: pointer;
+  }
+  /* Input bar */
+  .inputbar {
+    display: none; align-items: center; gap: 10px;
+    padding: 10px 14px calc(14px + env(safe-area-inset-bottom)); flex-shrink: 0;
+  }
+  .input-wrap {
+    flex: 1; display: flex; align-items: center; gap: 6px;
+    background: rgba(255,255,255,.07);
+    border: 1px solid rgba(255,255,255,.13); border-radius: 999px;
+    padding: 5px 8px 5px 20px;
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .input-wrap:focus-within { border-color: #818cf8; box-shadow: 0 0 0 4px rgba(99,102,241,.2); }
+  .input-wrap input {
+    flex: 1; border: 0; outline: none; background: transparent;
+    font-size: 15.5px; padding: 9px 0; color: #f2f2f7; min-width: 0;
+  }
+  .input-wrap input::placeholder { color: #6d6d84; }
+  .send-btn {
+    width: 44px; height: 44px; border-radius: 50%; border: 0; flex-shrink: 0;
+    color: #fff; font-size: 18px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 6px 20px rgba(99,102,241,.55);
+    transition: transform .15s;
+  }
+  .send-btn:hover { transform: translateY(-1px); }
+  .send-btn:active { transform: scale(.93); }
+  .footer { text-align: center; font-size: 11px; color: #6d6d84; padding: 0 0 12px; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- DevOps infinity loop background -->
+  <div class="bg-infinity" aria-hidden="true">
+    <svg viewBox="0 0 400 220" fill="none">
+      <defs>
+        <linearGradient id="infGrad" x1="0" y1="0" x2="400" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#a855f7"/>
+          <stop offset=".5" stop-color="#6366f1"/>
+          <stop offset="1" stop-color="#38bdf8"/>
+        </linearGradient>
+      </defs>
+      <path d="M200,110 C200,45 325,45 325,110 C325,175 200,175 200,110 C200,45 75,45 75,110 C75,175 200,175 200,110 Z"
+            stroke="url(#infGrad)" stroke-width="15" stroke-linecap="round" stroke-opacity=".22"/>
+      <g font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="800" letter-spacing="2" text-anchor="middle">
+        <text x="102" y="30" fill="#f472b6">📋 PLAN</text>
+        <text x="40" y="114" fill="#c084fc">💻</text>
+        <text x="40" y="132" fill="#c084fc">CODE</text>
+        <text x="92" y="204" fill="#818cf8">🔨 BUILD</text>
+        <text x="172" y="204" fill="#38bdf8">🧪 TEST</text>
+        <text x="220" y="30" fill="#fb923c">📊 MONITOR</text>
+        <text x="318" y="30" fill="#22d3ee">🚀 RELEASE</text>
+        <text x="360" y="114" fill="#34d399">📦</text>
+        <text x="360" y="132" fill="#34d399">DEPLOY</text>
+        <text x="302" y="204" fill="#fbbf24">⚙️ OPERATE</text>
+      </g>
+    </svg>
+  </div>
+
+  <div class="header">
+    <div class="orb grad" id="avatar"><svg width="24" height="24" viewBox="0 0 24 24" fill="white" aria-hidden="true"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z"/></svg></div>
+    <div class="titles">
+      <div class="title">Real-Time <span class="grad-text">Chat</span></div>
+      <div class="subtitle" id="subtitle">Lambda + WebSocket · ap-south-1</div>
+    </div>
+    <div class="pill">AWS Serverless</div>
+  </div>
+
+  <!-- Join screen -->
+  <div class="join" id="joinScreen">
+    <div class="orb-big grad"><svg width="54" height="54" viewBox="0 0 24 24" fill="white" aria-hidden="true"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z"/></svg></div>
+    <h1>Hello, I'm your <span class="grad-text">chat</span></h1>
+    <p>Enter your name to join the conversation. Every message travels in real time through AWS Lambda and API Gateway WebSocket.</p>
+    <input id="name" placeholder="Your name (e.g. Darshan)" maxlength="30"
+           onkeydown="if(event.key==='Enter')join()">
+    <button class="grad" onclick="join()">Start chatting</button>
+    <div class="tech">AWS Lambda · API Gateway WebSocket · CloudFormation<br>Built by Darshan Patil</div>
+  </div>
+
+  <!-- Chat -->
+  <div class="chat" id="chat">
+    <div class="notice">✦ You're connected through AWS Lambda (<b>chat-handler</b>) via API Gateway WebSocket — messages arrive instantly.</div>
+  </div>
+
+  <div class="privatebar" id="privateBar">
+    <input id="toName" placeholder="Private to…">
+    <input id="privateMsg" placeholder="Private message…"
+           onkeydown="if(event.key==='Enter')sendPrivate()">
+    <button onclick="sendPrivate()">Send</button>
+  </div>
+
+  <div class="inputbar" id="inputBar">
+    <div class="input-wrap">
+      <input id="message" placeholder="Message…"
+             onkeydown="if(event.key==='Enter')sendPublic()">
+    </div>
+    <button class="send-btn grad" onclick="sendPublic()" title="Send">↑</button>
+  </div>
+
+  <div class="footer" id="footer">github.com/darshanpatil8799/lambda-websocket-chat</div>
+</div>
+
+<script>
+  const WSS_URL = "wss://0sk3qiehu7.execute-api.ap-south-1.amazonaws.com/production";
+  let ws = null;
+  let myName = "";
+  const COLORS = ["#a855f7","#6366f1","#38bdf8","#f472b6","#34d399","#fbbf24","#fb7185","#818cf8"];
+  const colorFor = (name) => COLORS[[...name].reduce((a,c)=>a+c.charCodeAt(0),0) % COLORS.length];
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => { const d=document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; };
+  const timeNow = () => new Date().toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
+
+  function scrollDown(){ $("chat").scrollTop = $("chat").scrollHeight; }
+
+  function addSystem(text){
+    const div = document.createElement("div");
+    div.className = "system";
+    div.textContent = text;
+    $("chat").appendChild(div); scrollDown();
+  }
+
+  function addBubble({ from, message, mine, isPrivate }){
+    const row = document.createElement("div");
+    row.className = "row " + (mine ? "me" : "other");
+    const avatar = document.createElement("div");
+    avatar.className = "mini-avatar";
+    avatar.style.background = mine
+      ? "linear-gradient(135deg,#a855f7,#6366f1,#38bdf8)"
+      : colorFor(from);
+    avatar.textContent = (from || "?")[0].toUpperCase();
+    const bubble = document.createElement("div");
+    bubble.className = "bubble" + (mine ? " grad" : "");
+    let html = "";
+    if (isPrivate) html += `<div class="private-tag">PRIVATE</div>`;
+    if (!mine) html += `<div class="sender" style="color:${colorFor(from)}">${esc(from)}</div>`;
+    html += esc(message);
+    html += `<span class="meta">${timeNow()}</span>`;
+    bubble.innerHTML = html;
+    row.appendChild(avatar);
+    row.appendChild(bubble);
+    $("chat").appendChild(row); scrollDown();
+  }
+
+  function join(){
+    const name = $("name").value.trim();
+    if (!name) { $("name").focus(); return; }
+    myName = name;
+    ws = new WebSocket(WSS_URL);
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ action: "setName", name }));
+      $("joinScreen").style.display = "none";
+      $("chat").style.display = "flex";
+      $("inputBar").style.display = "flex";
+      $("privateBar").style.display = "flex";
+      $("footer").style.display = "none";
+      $("subtitle").textContent = "online";
+      $("message").focus();
+    };
+    ws.onmessage = (e) => {
+      const data = JSON.parse(e.data);
+      if (data.type === "system") addSystem(data.message);
+      else if (data.type === "members") {
+        $("subtitle").textContent = data.members.length
+          ? "online: " + data.members.join(", ")
+          : "online";
+      }
+      else if (data.type === "public")
+        addBubble({ from: data.from, message: data.message, mine: data.from === myName });
+      else if (data.type === "private")
+        addBubble({ from: data.from, message: data.message, mine: false, isPrivate: true });
+    };
+    ws.onclose = () => { $("subtitle").textContent = "disconnected"; addSystem("Disconnected — refresh to rejoin"); };
+    ws.onerror = () => addSystem("Connection error");
+  }
+
+  function sendPublic(){
+    const message = $("message").value.trim();
+    if (!message || !ws) return;
+    ws.send(JSON.stringify({ action: "sendPublic", message }));
+    $("message").value = "";
+    $("message").focus();
+  }
+
+  function sendPrivate(){
+    const to = $("toName").value.trim();
+    const message = $("privateMsg").value.trim();
+    if (!to || !message || !ws) return;
+    ws.send(JSON.stringify({ action: "sendPrivate", to, message }));
+    addBubble({ from: myName, message, mine: true, isPrivate: true });
+    $("privateMsg").value = "";
+  }
+</script>
+</body>
+</html>

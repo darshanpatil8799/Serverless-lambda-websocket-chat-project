@@ -1,0 +1,253 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Real-time chat — Lambda (chat-handler) + API Gateway WebSocket API (chat-api)
+  with routes $connect, $disconnect, $default, setName, sendPublic, sendPrivate.
+  Stage: production. Author: Darshan Patil.
+
+Resources:
+
+  ChatApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: chat-api
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+      Description: Real-time chat WebSocket API (Lambda backend)
+
+  ChatLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ChatManageConnections
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChatApi}/production/*
+
+  ChatHandlerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: chat-handler
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt ChatLambdaRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Description: Real-time chat backend for WebSocket API chat-api
+      Code:
+        ZipFile: |
+          // Real-time chat backend — AWS Lambda (Node.js) behind API Gateway WebSocket API.
+          // Routes: $connect, $disconnect, $default, setName, sendPublic, sendPrivate
+          // Route selection expression: $request.body.action
+          //
+          // NOTE: users are kept in an in-memory map for this demo. In production,
+          // store connectionId -> username in DynamoDB instead.
+
+          const {
+            ApiGatewayManagementApiClient,
+            PostToConnectionCommand,
+          } = require("@aws-sdk/client-apigatewaymanagementapi");
+
+          const users = {}; // connectionId -> username
+
+          exports.handler = async (event) => {
+            const route = event.requestContext.routeKey;
+            const connId = event.requestContext.connectionId;
+            const domain = event.requestContext.domainName;
+            const stage = event.requestContext.stage;
+
+            const client = new ApiGatewayManagementApiClient({
+              endpoint: `https://${domain}/${stage}`,
+            });
+
+            const body = event.body ? JSON.parse(event.body) : {};
+
+            const sendTo = async (id, payload) => {
+              try {
+                await client.send(
+                  new PostToConnectionCommand({
+                    ConnectionId: id,
+                    Data: Buffer.from(JSON.stringify(payload)),
+                  })
+                );
+              } catch (e) {
+                if (e.statusCode === 410) delete users[id]; // stale connection
+              }
+            };
+
+            const broadcast = async (payload) => {
+              for (const id of Object.keys(users)) {
+                await sendTo(id, payload);
+              }
+            };
+
+            const sendMembers = () =>
+              broadcast({ type: "members", members: Object.values(users) });
+
+            switch (route) {
+              case "$connect":
+                return { statusCode: 200, body: "Connected" };
+
+              case "$disconnect": {
+                const name = users[connId];
+                delete users[connId];
+                if (name) {
+                  await broadcast({ type: "system", message: `${name} left the chat` });
+                  await sendMembers();
+                }
+                return { statusCode: 200, body: "Disconnected" };
+              }
+
+              case "setName":
+                users[connId] = body.name;
+                await broadcast({ type: "system", message: `${body.name} joined the chat` });
+                await sendMembers();
+                return { statusCode: 200, body: "Name set" };
+
+              case "sendPublic":
+                await broadcast({
+                  type: "public",
+                  from: users[connId] || "Unknown",
+                  message: body.message,
+                });
+                return { statusCode: 200, body: "Sent" };
+
+              case "sendPrivate": {
+                const targetId = Object.keys(users).find((id) => users[id] === body.to);
+                if (targetId) {
+                  await sendTo(targetId, {
+                    type: "private",
+                    from: users[connId] || "Unknown",
+                    message: body.message,
+                  });
+                }
+                return { statusCode: 200, body: "Sent" };
+              }
+
+              default:
+                return { statusCode: 200, body: "Unknown route" };
+            }
+          };
+
+  ChatLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ChatHandlerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChatApi}/*/*
+
+  ChatIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref ChatApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ChatHandlerFunction.Arn}/invocations
+      IntegrationMethod: POST
+      PayloadFormatVersion: "1.0"
+
+  ConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ChatApi
+      RouteKey: $connect
+      Target: !Sub integrations/${ChatIntegration}
+
+  DisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ChatApi
+      RouteKey: $disconnect
+      Target: !Sub integrations/${ChatIntegration}
+
+  DefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ChatApi
+      RouteKey: $default
+      Target: !Sub integrations/${ChatIntegration}
+
+  SetNameRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ChatApi
+      RouteKey: setName
+      Target: !Sub integrations/${ChatIntegration}
+
+  SendPublicRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ChatApi
+      RouteKey: sendPublic
+      Target: !Sub integrations/${ChatIntegration}
+
+  SendPrivateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref ChatApi
+      RouteKey: sendPrivate
+      Target: !Sub integrations/${ChatIntegration}
+
+  ProductionStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref ChatApi
+      StageName: production
+      AutoDeploy: true
+      Description: Production stage for chat-api
+
+  ChatWebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub chat-ui-${AWS::AccountId}
+      WebsiteConfiguration:
+        IndexDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  ChatWebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ChatWebsiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadGetObject
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub arn:aws:s3:::${ChatWebsiteBucket}/*
+
+Outputs:
+  ApiId:
+    Description: WebSocket API ID
+    Value: !Ref ChatApi
+  WebSocketURL:
+    Description: WebSocket URL for clients (wscat / frontend)
+    Value: !Sub wss://${ChatApi}.execute-api.${AWS::Region}.amazonaws.com/production
+  ConnectionURL:
+    Description: Connection URL Lambda uses to push messages
+    Value: !Sub https://${ChatApi}.execute-api.${AWS::Region}.amazonaws.com/production
+  LambdaFunction:
+    Description: Lambda function name
+    Value: !Ref ChatHandlerFunction
+  WebsiteURL:
+    Description: Chat UI hosted on S3 static website
+    Value: !Sub http://${ChatWebsiteBucket}.s3-website-${AWS::Region}.amazonaws.com
+  WebsiteBucket:
+    Description: S3 bucket hosting the chat UI (upload index.html here)
+    Value: !Ref ChatWebsiteBucket
